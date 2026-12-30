@@ -1,0 +1,74 @@
+openapi: 3.1.0
+info:
+  title: Brightwave Checkout API
+  version: 1.0.0
+  description: Checkout HTTP API for the Brightwave demo shop. Accepts test orders only.
+paths:
+  /healthz:
+    get:
+      operationId: getCheckoutHealth
+      summary: Service liveness check
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service, status, recordedAt]
+                properties:
+                  service:
+                    type: string
+                    const: checkout-api
+                  status:
+                    type: string
+                  recordedAt:
+                    type: string
+                    format: date-time
+  /v1/checkout/orders:
+    post:
+      operationId: createOrder
+      summary: Submit one test order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sku, quantity]
+              properties:
+                sku:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  pattern: '^[A-Za-z0-9._-]{1,64}$'
+                quantity:
+                  type: integer
+                  minimum: 1
+                  maximum: 10
+      responses:
+        "202":
+          description: Order accepted and dispatched to notifications-api
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orderId, recordedAt]
+                properties:
+                  orderId:
+                    type: string
+                  recordedAt:
+                    type: string
+                    format: date-time
+        "400":
+          description: Invalid JSON or order fields out of range
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+        "502":
+          description: Downstream notifications-api unreachable
