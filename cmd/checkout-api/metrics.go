@@ -73,6 +73,9 @@ func matchRoute(method, path string) string {
 	if method == http.MethodGet && path == "/healthz" {
 		return "/healthz"
 	}
+	if method == http.MethodGet && strings.HasPrefix(path, "/orders/") && !strings.Contains(path[len("/orders/"):], "/") {
+		return "/orders/{id}"
+	}
 	if method == http.MethodPost && path == "/v1/checkout/orders" {
 		return "/v1/checkout/orders"
 	}

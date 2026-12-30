@@ -7,14 +7,65 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 )
 
+const maxStoredOrders = 200
+
 type orderRequest struct {
 	SKU      string `json:"sku"`
 	Quantity int    `json:"quantity"`
+}
+
+type storedOrder struct {
+	OrderID    string `json:"orderId"`
+	SKU        string `json:"sku"`
+	Quantity   int    `json:"quantity"`
+	OrderDate  string `json:"orderDate"`
+	Status     string `json:"status"`
+	RecordedAt string `json:"recordedAt"`
+}
+
+type orderStore struct {
+	mu    sync.RWMutex
+	limit int
+	order []string
+	items map[string]storedOrder
+}
+
+func newOrderStore(limit int) *orderStore {
+	if limit <= 0 {
+		limit = maxStoredOrders
+	}
+	return &orderStore{
+		limit: limit,
+		order: make([]string, 0, limit),
+		items: make(map[string]storedOrder, limit),
+	}
+}
+
+func (s *orderStore) put(o storedOrder) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.items[o.OrderID]; !exists {
+		if len(s.order) >= s.limit {
+			oldest := s.order[0]
+			delete(s.items, oldest)
+			s.order = s.order[1:]
+		}
+		s.order = append(s.order, o.OrderID)
+	}
+	s.items[o.OrderID] = o
+}
+
+func (s *orderStore) get(id string) (storedOrder, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	o, ok := s.items[id]
+	return o, ok
 }
 
 func isValidSKU(sku string) bool {
@@ -32,7 +83,15 @@ func isValidSKU(sku string) bool {
 	return true
 }
 
+func isValidOrderID(id string) bool {
+	return len(id) >= 5 && len(id) <= 64 && strings.HasPrefix(id, "ord-") && isValidSKU(id[4:])
+}
+
 func newMux(notificationsURL string, client *http.Client) *http.ServeMux {
+	return newMuxWithStore(notificationsURL, client, newOrderStore(maxStoredOrders))
+}
+
+func newMuxWithStore(notificationsURL string, client *http.Client, store *orderStore) *http.ServeMux {
 	target := strings.TrimRight(notificationsURL, "/")
 	mux := http.NewServeMux()
 
@@ -42,6 +101,20 @@ func newMux(notificationsURL string, client *http.Client) *http.ServeMux {
 			"status":     "ok",
 			"recordedAt": time.Now().UTC().Format(time.RFC3339),
 		})
+	})
+
+	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !isValidOrderID(id) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_order_id"})
+			return
+		}
+		ord, ok := store.get(id)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "order_not_found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, ord)
 	})
 
 	mux.HandleFunc("POST /v1/checkout/orders", func(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +127,7 @@ func newMux(notificationsURL string, client *http.Client) *http.ServeMux {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_order"})
 			return
 		}
+		now := time.Now().UTC()
 		orderID := "ord-" + uuid.NewString()
 		payload, _ := json.Marshal(map[string]any{
 			"orderId": orderID,
@@ -67,14 +141,24 @@ func newMux(notificationsURL string, client *http.Client) *http.ServeMux {
 			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"service":    "checkout-api",
 				"upstream":   "degraded",
-				"recordedAt": time.Now().UTC().Format(time.RFC3339),
+				"recordedAt": now.Format(time.RFC3339),
 			})
 			return
 		}
 		_ = resp.Body.Close()
+
+		recordedAt := now.Format(time.RFC3339)
+		store.put(storedOrder{
+			OrderID:    orderID,
+			SKU:        req.SKU,
+			Quantity:   req.Quantity,
+			OrderDate:  now.Format("2006-01-02"),
+			Status:     "completed",
+			RecordedAt: recordedAt,
+		})
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"orderId":    orderID,
-			"recordedAt": time.Now().UTC().Format(time.RFC3339),
+			"recordedAt": recordedAt,
 		})
 	})
 
