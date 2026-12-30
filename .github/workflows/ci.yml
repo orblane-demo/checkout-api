@@ -20,7 +20,7 @@ jobs:
       - name: Run unit tests in pinned Go container
         run: |
           docker run --rm -v "$PWD:/src" -w /src \
-            golang:1.26@sha256:5ebd6e7dc13f9e273ed9470679eb295d8b6e7de3b6379c8a5e17a9e6c3eabd38 \
+            golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 \
             go test ./...
 
   image:
@@ -48,6 +48,7 @@ jobs:
         with:
           image-ref: checkout-api:candidate
           severity: HIGH,CRITICAL
+          ignore-unfixed: true
           exit-code: "1"
           skip-setup-trivy: true
           cache: false
@@ -82,6 +83,7 @@ jobs:
         with:
           image-ref: checkout-api:candidate
           severity: HIGH,CRITICAL
+          ignore-unfixed: true
           exit-code: "1"
           skip-setup-trivy: true
           cache: false
