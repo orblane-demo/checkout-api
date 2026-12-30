@@ -92,13 +92,29 @@ func main() {
 	if port == "" {
 		port = "8081"
 	}
+	metricsPort := os.Getenv("METRICS_PORT")
+	if metricsPort == "" {
+		metricsPort = "9081"
+	}
 	notificationsURL := os.Getenv("NOTIFICATIONS_API_URL")
 	if notificationsURL == "" {
 		notificationsURL = "http://notifications-api.shop-live.svc.cluster.local:8082"
 	}
+	metrics := newMetricsRegistry("checkout-api", os.Getenv("RELEASE"))
+	metricsSrv := &http.Server{
+		Addr:              ":" + metricsPort,
+		Handler:           newMetricsMux(metrics),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		log.Printf("checkout-api metrics listening on :%s", metricsPort)
+		if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("metrics server failed: %v", err)
+		}
+	}()
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           newMux(notificationsURL, &http.Client{Timeout: 2 * time.Second}),
+		Handler:           metrics.wrap(newMux(notificationsURL, &http.Client{Timeout: 2 * time.Second})),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("checkout-api listening on :%s", port)

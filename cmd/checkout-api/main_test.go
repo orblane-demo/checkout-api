@@ -63,3 +63,61 @@ func TestCheckoutHealthAndOrder(t *testing.T) {
 		t.Fatalf("unexpected downstream dispatch: %#v", dispatched)
 	}
 }
+
+func TestMetricsEndpoint(t *testing.T) {
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer downstream.Close()
+
+	metrics := newMetricsRegistry("checkout-api", "sha-test456")
+	handler := metrics.wrap(newMux(downstream.URL, downstream.Client()))
+	metricsMux := newMetricsMux(metrics)
+
+	// App server must not expose /metrics and must collapse unknown paths to "unmatched".
+	appMetricsRec := httptest.NewRecorder()
+	handler.ServeHTTP(appMetricsRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if appMetricsRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on app /metrics, got %d", appMetricsRec.Code)
+	}
+
+	unknownRec := httptest.NewRecorder()
+	handler.ServeHTTP(unknownRec, httptest.NewRequest(http.MethodGet, "/v1/checkout/orders/ord-secret-99", nil))
+	if unknownRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on unknown route, got %d", unknownRec.Code)
+	}
+
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, httptest.NewRequest(http.MethodPost, "/v1/checkout/orders", bytes.NewBufferString(`{"sku":"bad!","quantity":1}`)))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", badRec.Code)
+	}
+
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, httptest.NewRequest(http.MethodPost, "/v1/checkout/orders", bytes.NewBufferString(`{"sku":"demo-widget-1","quantity":1}`)))
+	if okRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", okRec.Code)
+	}
+
+	rec := httptest.NewRecorder()
+	metricsMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on metrics /metrics, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`shop_build_info{service="checkout-api",release="sha-test456"} 1`,
+		`shop_http_requests_total{service="checkout-api",method="POST",route="/v1/checkout/orders",status_class="2xx"} 1`,
+		`shop_http_requests_total{service="checkout-api",method="POST",route="/v1/checkout/orders",status_class="4xx"} 1`,
+		`shop_http_requests_total{service="checkout-api",method="GET",route="unmatched",status_class="4xx"} 2`,
+		`shop_http_request_duration_seconds_bucket{service="checkout-api",route="/v1/checkout/orders",le="+Inf"} 2`,
+		`shop_http_request_duration_seconds_count{service="checkout-api",route="/v1/checkout/orders"} 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics output missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "ord-secret-99") || strings.Contains(body, "demo-widget-1") {
+		t.Fatalf("metrics output leaked order or SKU data:\n%s", body)
+	}
+}
